@@ -1,0 +1,38 @@
+Description of memhack functionality:
+
+memhack exploits a side-channel vulnerability in the check_pass() function to determine 
+the password character by character without knowing it in advance.
+
+The vulnerability exists because check_pass() compares the password character by character 
+from left to right and returns immediately when it finds a mismatch. This means:
+- If character 0 is wrong, it returns after checking only 1 character
+- If character 0 is correct but character 1 is wrong, it returns after checking 2 characters
+- And so on...
+
+memhack exploits this by placing the guessed password string at page_start-(pos+1), where 
+page_start points to a memory page protected with PROT_NONE, making it inaccessible memory. 
+When check_pass() reads the password:
+- It successfully reads the first pos characters (which are in accessible memory)
+- If these characters are CORRECT, it continues and tries to read character at index pos+1
+- This causes a SEGFAULT because character pos+1 is in the protected page
+- If character pos is WRONG, check_pass() returns 0 before reaching the protected memory
+
+By catching the SEGFAULT with sigsetjmp/siglongjmp, memhack distinguishes between:
+- SEGFAULT occurred -> When check_pass() tries to read pass[pos+1] from the protected 
+   page, a SEGFAULT is raised. The signal handler handle_SEGV() calls siglongjmp(jumpout, 1), 
+   which causes try_password() to jump back to the sigsetjmp() call with return value 1. 
+   try_password() then returns 1, indicating character pos was correct.
+- No SEGFAULT, return 0 -> check_pass() finds pass[pos] != correct_pass[pos] and returns 0 
+   before accessing protected memory. No signal is raised, so sigsetjmp() returns 0 initially, 
+   and try_password() proceeds to return 0 (character pos is incorrect).
+- No SEGFAULT, return 1 -> check_pass() successfully compares all characters and returns 1. 
+   No signal is raised, so sigsetjmp() returns 0 initially, and try_password() returns 2 
+   (entire password is correct).
+
+The algorithm iterates through each position (0-31) and tries all printable ASCII 
+characters (33-126) until a SEGFAULT occurs, indicating the correct character was found. 
+This reveals the password one character at a time.
+
+
+References used:
+https://linux.die.net/man/3/sigsetjmp
